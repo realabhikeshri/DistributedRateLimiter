@@ -10,7 +10,8 @@ COPY RateLimiter.Application/ RateLimiter.Application/
 COPY RateLimiter.Domain/ RateLimiter.Domain/
 COPY RateLimiter.Infrastructure/ RateLimiter.Infrastructure/
 
-RUN dotnet restore
+RUN dotnet restore RateLimiter.API/RateLimiter.API.csproj
+
 RUN dotnet publish RateLimiter.API/RateLimiter.API.csproj \
     -c Release \
     -o /app/publish \

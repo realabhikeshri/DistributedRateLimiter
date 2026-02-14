@@ -38,8 +38,6 @@ public sealed class RedisRateLimiter : IRateLimiter
         }
         catch (RedisConnectionException)
         {
-            // Graceful degradation
-            // Fail-open strategy (configurable later)
             return new RateLimitResult(
                 isAllowed: true,
                 remaining: policy.PermitLimit,
@@ -48,23 +46,23 @@ public sealed class RedisRateLimiter : IRateLimiter
     }
 
     private async Task<RateLimitResult> EvaluateSlidingWindowAsync(
-    string identifier,
-    RateLimitPolicy policy)
+        string identifier,
+        RateLimitPolicy policy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
         ArgumentNullException.ThrowIfNull(policy);
 
         var key = $"rate_limit:sw:{policy.PolicyName}:{identifier}";
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         var redisResult = await _database.ScriptEvaluateAsync(
             SlidingWindowScript.Script,
             new RedisKey[] { key },
             new RedisValue[]
             {
-            (int)policy.Window.TotalSeconds,
-            policy.PermitLimit,
-            now
+                (long)policy.Window.TotalMilliseconds,
+                policy.PermitLimit,
+                now
             });
 
         if (redisResult.IsNull)
@@ -85,8 +83,8 @@ public sealed class RedisRateLimiter : IRateLimiter
     }
 
     private async Task<RateLimitResult> EvaluateTokenBucketAsync(
-    string identifier,
-    RateLimitPolicy policy)
+        string identifier,
+        RateLimitPolicy policy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
         ArgumentNullException.ThrowIfNull(policy);
@@ -102,10 +100,10 @@ public sealed class RedisRateLimiter : IRateLimiter
             new RedisKey[] { key },
             new RedisValue[]
             {
-            capacity,
-            refillRate,
-            now,
-            1
+                capacity,
+                refillRate,
+                now,
+                1
             });
 
         if (redisResult.IsNull)

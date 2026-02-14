@@ -8,12 +8,17 @@ local window = tonumber(ARGV[1])
 local limit = tonumber(ARGV[2])
 local now = tonumber(ARGV[3])
 
+-- Remove expired entries
 redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+
 local current = redis.call('ZCARD', key)
 
 if current < limit then
-    redis.call('ZADD', key, now, now)
-    redis.call('EXPIRE', key, window)
+    -- Use unique member to prevent overwrite
+    local member = now .. '-' .. redis.call('INCR', key .. ':counter')
+    redis.call('ZADD', key, now, member)
+    redis.call('PEXPIRE', key, window)
+    redis.call('PEXPIRE', key .. ':counter', window)
     return {1, limit - current - 1}
 else
     return {0, 0}
