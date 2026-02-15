@@ -12,10 +12,29 @@ public sealed class RedisRateLimiter : IRateLimiter
     private readonly RedisConnectionFactory _connectionFactory;
     private readonly IDatabase _database;
 
+    private readonly LoadedLuaScript _slidingScript;
+    private readonly LoadedLuaScript _tokenBucketScript;
+
     public RedisRateLimiter(RedisConnectionFactory connectionFactory)
     {
         _connectionFactory = connectionFactory;
-        _database = connectionFactory.GetDatabase();
+
+        var multiplexer = connectionFactory
+            .GetDatabase()
+            .Multiplexer;
+
+        _database = multiplexer.GetDatabase();
+
+        var endpoint = multiplexer.GetEndPoints().First();
+        var server = multiplexer.GetServer(endpoint);
+
+        _slidingScript = LuaScript
+            .Prepare(SlidingWindowScript.Script)
+            .Load(server);
+
+        _tokenBucketScript = LuaScript
+            .Prepare(TokenBucketScript.Script)
+            .Load(server);
     }
 
     public async Task<RateLimitResult> EvaluateAsync(
@@ -49,29 +68,20 @@ public sealed class RedisRateLimiter : IRateLimiter
         string identifier,
         RateLimitPolicy policy)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        ArgumentNullException.ThrowIfNull(policy);
-
         var key = $"rate_limit:sw:{policy.PolicyName}:{identifier}";
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-        var redisResult = await _database.ScriptEvaluateAsync(
-            SlidingWindowScript.Script,
-            new RedisKey[] { key },
-            new RedisValue[]
+        var redisResult = await _slidingScript.EvaluateAsync(
+            _database,
+            new
             {
-                (long)policy.Window.TotalMilliseconds,
-                policy.PermitLimit,
-                now
+                key = (RedisKey)key,
+                window = (long)policy.Window.TotalMilliseconds,
+                limit = policy.PermitLimit,
+                now = now
             });
 
-        if (redisResult.IsNull)
-            throw new InvalidOperationException("Redis returned null for sliding window script.");
-
         var resultArray = (RedisResult[])redisResult;
-
-        if (resultArray.Length < 2)
-            throw new InvalidOperationException("Invalid Redis sliding window response.");
 
         var allowed = (long)resultArray[0] == 1L;
         var remaining = Convert.ToInt32(resultArray[1]);
@@ -86,33 +96,24 @@ public sealed class RedisRateLimiter : IRateLimiter
         string identifier,
         RateLimitPolicy policy)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
-        ArgumentNullException.ThrowIfNull(policy);
-
         var key = $"rate_limit:tb:{policy.PolicyName}:{identifier}";
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         var capacity = policy.BurstCapacity ?? policy.PermitLimit;
         var refillRate = (double)policy.PermitLimit / policy.Window.TotalSeconds;
 
-        var redisResult = await _database.ScriptEvaluateAsync(
-            TokenBucketScript.Script,
-            new RedisKey[] { key },
-            new RedisValue[]
+        var redisResult = await _tokenBucketScript.EvaluateAsync(
+            _database,
+            new
             {
-                capacity,
-                refillRate,
-                now,
-                1
+                key = (RedisKey)key,
+                capacity = capacity,
+                refillRate = refillRate,
+                now = now,
+                requested = 1
             });
 
-        if (redisResult.IsNull)
-            throw new InvalidOperationException("Redis returned null for token bucket script.");
-
         var resultArray = (RedisResult[])redisResult;
-
-        if (resultArray.Length < 2)
-            throw new InvalidOperationException("Invalid Redis token bucket response.");
 
         var allowed = (long)resultArray[0] == 1L;
 

@@ -22,7 +22,7 @@ public sealed class RateLimitingMiddleware
 
     public async Task InvokeAsync(
         HttpContext context,
-        IRateLimiter rateLimiter) // ✅ Scoped injected here (correct)
+        IRateLimiter rateLimiter)
     {
         var endpoint = context.Request.Path.Value ?? "unknown";
         var method = context.Request.Method;
@@ -39,10 +39,10 @@ public sealed class RateLimitingMiddleware
 
         var policy = new RateLimitPolicy(
             "global",
-            10,                              // refill rate
-            TimeSpan.FromSeconds(10),         // window
+            10,
+            TimeSpan.FromSeconds(10),
             RateLimitAlgorithm.TokenBucket,
-            20                                // burst capacity
+            20
         );
 
         var result = await rateLimiter.EvaluateAsync(identifier, policy);
@@ -70,11 +70,20 @@ public sealed class RateLimitingMiddleware
 
     private static string ResolveClientIdentifier(HttpContext context)
     {
+        // ✅ PRIORITY 1: X-Client-Id header (used by load tests & API Gateway)
+        if (context.Request.Headers.TryGetValue("X-Client-Id", out var clientId)
+            && !string.IsNullOrWhiteSpace(clientId))
+        {
+            return clientId.ToString();
+        }
+
+        // ✅ PRIORITY 2: Authenticated user
         if (context.User.Identity?.IsAuthenticated == true)
         {
             return context.User.Identity?.Name ?? "anonymous";
         }
 
+        // ✅ FALLBACK: IP address
         return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
     }
 

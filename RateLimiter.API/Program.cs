@@ -31,9 +31,9 @@ builder.Services.Configure<RedisOptions>(
 builder.Services.AddSingleton<RedisConnectionFactory>();
 
 //
-// Rate Limiter Registration
+// ? IMPORTANT CHANGE: Rate Limiter must be Singleton
 //
-builder.Services.AddScoped<IRateLimiter, RedisRateLimiter>();
+builder.Services.AddSingleton<IRateLimiter, RedisRateLimiter>();
 
 //
 // Swagger
