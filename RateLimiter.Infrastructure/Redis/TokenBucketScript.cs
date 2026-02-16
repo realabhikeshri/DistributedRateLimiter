@@ -4,8 +4,9 @@ public static class TokenBucketScript
 {
     public const string Script = @"
 local key = KEYS[1]
+
 local capacity = tonumber(ARGV[1])
-local refillRate = tonumber(ARGV[2])
+local refillInterval = tonumber(ARGV[2])  -- milliseconds per token
 local now = tonumber(ARGV[3])
 local requested = tonumber(ARGV[4])
 
@@ -18,9 +19,15 @@ if tokens == nil then
     lastRefill = now
 end
 
+-- Calculate how many tokens to add (integer math only)
 local delta = math.max(0, now - lastRefill)
-local refill = delta * refillRate
-tokens = math.min(capacity, tokens + refill)
+
+local tokensToAdd = math.floor(delta / refillInterval)
+
+if tokensToAdd > 0 then
+    tokens = math.min(capacity, tokens + tokensToAdd)
+    lastRefill = lastRefill + (tokensToAdd * refillInterval)
+end
 
 local allowed = 0
 
@@ -29,7 +36,7 @@ if tokens >= requested then
     allowed = 1
 end
 
-redis.call('HMSET', key, 'tokens', tokens, 'timestamp', now)
+redis.call('HMSET', key, 'tokens', tokens, 'timestamp', lastRefill)
 redis.call('EXPIRE', key, 3600)
 
 return {allowed, tokens}

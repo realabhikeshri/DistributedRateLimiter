@@ -9,32 +9,11 @@ namespace RateLimiter.Infrastructure.Services;
 
 public sealed class RedisRateLimiter : IRateLimiter
 {
-    private readonly RedisConnectionFactory _connectionFactory;
     private readonly IDatabase _database;
-
-    private readonly LoadedLuaScript _slidingScript;
-    private readonly LoadedLuaScript _tokenBucketScript;
 
     public RedisRateLimiter(RedisConnectionFactory connectionFactory)
     {
-        _connectionFactory = connectionFactory;
-
-        var multiplexer = connectionFactory
-            .GetDatabase()
-            .Multiplexer;
-
-        _database = multiplexer.GetDatabase();
-
-        var endpoint = multiplexer.GetEndPoints().First();
-        var server = multiplexer.GetServer(endpoint);
-
-        _slidingScript = LuaScript
-            .Prepare(SlidingWindowScript.Script)
-            .Load(server);
-
-        _tokenBucketScript = LuaScript
-            .Prepare(TokenBucketScript.Script)
-            .Load(server);
+        _database = connectionFactory.GetDatabase();
     }
 
     public async Task<RateLimitResult> EvaluateAsync(
@@ -52,15 +31,16 @@ public sealed class RedisRateLimiter : IRateLimiter
                 RateLimitAlgorithm.SlidingWindow =>
                     await EvaluateSlidingWindowAsync(identifier, policy),
 
-                _ => throw new NotSupportedException("Unsupported algorithm")
+                _ => throw new NotSupportedException()
             };
         }
         catch (RedisConnectionException)
         {
+            // Fail-open
             return new RateLimitResult(
-                isAllowed: true,
-                remaining: policy.PermitLimit,
-                resetTime: DateTimeOffset.UtcNow.Add(policy.Window));
+                true,
+                policy.PermitLimit,
+                DateTimeOffset.UtcNow.Add(policy.Window));
         }
     }
 
@@ -68,23 +48,22 @@ public sealed class RedisRateLimiter : IRateLimiter
         string identifier,
         RateLimitPolicy policy)
     {
-        var key = $"rate_limit:sw:{policy.PolicyName}:{identifier}";
+        var key = (RedisKey)$"rate_limit:sw:{policy.PolicyName}:{identifier}";
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var windowMs = (long)policy.Window.TotalMilliseconds;
 
-        var redisResult = await _slidingScript.EvaluateAsync(
-            _database,
-            new
+        var result = (RedisResult[])await _database.ScriptEvaluateAsync(
+            SlidingWindowScript.Script, // 🔥 raw script string
+            new RedisKey[] { key },
+            new RedisValue[]
             {
-                key = (RedisKey)key,
-                window = (long)policy.Window.TotalMilliseconds,
-                limit = policy.PermitLimit,
-                now = now
+                windowMs,
+                policy.PermitLimit,
+                now
             });
 
-        var resultArray = (RedisResult[])redisResult;
-
-        var allowed = (long)resultArray[0] == 1L;
-        var remaining = Convert.ToInt32(resultArray[1]);
+        var allowed = (long)result[0] == 1L;
+        var remaining = (int)(long)result[1];
 
         return new RateLimitResult(
             allowed,
@@ -96,29 +75,28 @@ public sealed class RedisRateLimiter : IRateLimiter
         string identifier,
         RateLimitPolicy policy)
     {
-        var key = $"rate_limit:tb:{policy.PolicyName}:{identifier}";
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var key = (RedisKey)$"rate_limit:tb:{policy.PolicyName}:{identifier}";
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         var capacity = policy.BurstCapacity ?? policy.PermitLimit;
-        var refillRate = (double)policy.PermitLimit / policy.Window.TotalSeconds;
+        var windowMs = (long)policy.Window.TotalMilliseconds;
 
-        var redisResult = await _tokenBucketScript.EvaluateAsync(
-            _database,
-            new
+        // milliseconds per token (integer math)
+        var refillInterval = windowMs / policy.PermitLimit;
+
+        var result = (RedisResult[])await _database.ScriptEvaluateAsync(
+            TokenBucketScript.Script, // 🔥 raw script string
+            new RedisKey[] { key },
+            new RedisValue[]
             {
-                key = (RedisKey)key,
-                capacity = capacity,
-                refillRate = refillRate,
-                now = now,
-                requested = 1
+                capacity,
+                refillInterval,
+                now,
+                1
             });
 
-        var resultArray = (RedisResult[])redisResult;
-
-        var allowed = (long)resultArray[0] == 1L;
-
-        var remainingRaw = Convert.ToDouble(resultArray[1]);
-        var remaining = (int)Math.Floor(remainingRaw);
+        var allowed = (long)result[0] == 1L;
+        var remaining = (int)(long)result[1];
 
         return new RateLimitResult(
             allowed,

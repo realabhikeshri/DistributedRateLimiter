@@ -1,15 +1,34 @@
 import http from 'k6/http';
 import { check } from 'k6';
 
-export const options = {
+/*export const options = {
     scenarios: {
         burst: {
             executor: 'constant-arrival-rate',
-            rate: 500,        // 500 requests per second
+            rate: 500,
             timeUnit: '1s',
             duration: '10s',
-            preAllocatedVUs: 200,
-            maxVUs: 500,
+            preAllocatedVUs: 1000,
+            maxVUs: 2000,
+        },
+    },
+};*/
+
+export const options = {
+    scenarios: {
+        ramp: {
+            executor: "ramping-arrival-rate",
+            startRate: 50,
+            timeUnit: "1s",
+            stages: [
+                { target: 100, duration: "10s" },
+                { target: 200, duration: "10s" },
+                { target: 300, duration: "10s" },
+                { target: 400, duration: "10s" },
+                { target: 500, duration: "10s" },
+            ],
+            preAllocatedVUs: 1000,
+            maxVUs: 2000,
         },
     },
 };
